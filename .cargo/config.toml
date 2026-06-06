@@ -1,0 +1,29 @@
+# Configuration des cibles Android (NDK 30)
+# NDK détecté : ~/Android/Sdk/ndk/30.0.14904198
+
+[env]
+ANDROID_NDK_ROOT = { value = "/home/antidote/Android/Sdk/ndk/30.0.14904198", force = false }
+
+# Variables utilisées par le crate `cc` lors de la cross-compilation Android.
+# Le NDK nomme ses outils avec l'API level (ex: android29-clang).
+# `cc` les cherche sans : on les redirige explicitement.
+CC_aarch64-linux-android  = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+CXX_aarch64-linux-android = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++"
+AR_aarch64-linux-android  = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+
+# ── Cibles Android ───────────────────────────────────────────────────────────
+
+# ARM 64-bit (téléphones récents — cible principale)
+[target.aarch64-linux-android]
+linker = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+ar     = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+
+# ARM 32-bit (compatibilité anciens appareils)
+[target.armv7-linux-androideabi]
+linker = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi29-clang"
+ar     = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+
+# x86-64 (émulateur Android Studio)
+[target.x86_64-linux-android]
+linker = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android29-clang"
+ar     = "/home/antidote/Android/Sdk/ndk/30.0.14904198/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"

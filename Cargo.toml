@@ -1,0 +1,70 @@
+[package]
+name = "rustychess"
+version = "0.1.0"
+edition = "2021"
+
+# cdylib → bibliothèque .so Android ; rlib → lié au binaire desktop
+[lib]
+name = "rustychess"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "rustychess"
+path = "src/main.rs"
+
+# ── Dépendances communes ─────────────────────────────────────────────────────
+
+[dependencies]
+egui      = "0.29"
+shakmaty  = "0.27"
+log       = "0.4"
+serde     = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip       = { version = "2", default-features = false, features = ["deflate"] }
+resvg     = "0.44"
+tiny-skia = "0.11"
+
+# ── Desktop ──────────────────────────────────────────────────────────────────
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe     = { version = "0.29", features = ["glow"] }
+env_logger = "0.11"
+arboard    = "3"
+rfd        = "0.15"
+
+# ── Android ──────────────────────────────────────────────────────────────────
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe           = { version = "0.29", features = ["android-native-activity", "glow"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger   = "0.14"
+winit            = { version = "0.30", features = ["android-native-activity"] }
+
+# ── Métadonnées Android (cargo-apk) ──────────────────────────────────────────
+
+[package.metadata.android]
+package    = "com.rustychess.app"
+label      = "RustyChess"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version     = 29
+target_sdk_version  = 36
+compile_sdk_version = 36
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.signing.release]
+path        = "/home/antidote/.android/rustychess-debug.jks"
+keystore_password = "android"
+alias       = "rustychess"
+key_password = "android"
+
+# ── Profil release (APK allégé) ───────────────────────────────────────────────
+
+[profile.release]
+opt-level = "z"
+lto       = true
+strip     = true
+panic     = "abort"
