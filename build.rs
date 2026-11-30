@@ -17,6 +17,10 @@ fn main() {
     let target   = env::var("TARGET").unwrap();
     let host     = env::var("HOST").unwrap();
 
+    // Shuffle (moteur Rust de Hydra64) : compilé en premier, car la partie
+    // Stockfish peut court-circuiter (return) si son binaire est déjà présent.
+    build_shuffle(&manifest, &out_dir, &target);
+
     let sf_src = manifest.join("stockfish").join("src");
 
     if !sf_src.exists() {
@@ -112,6 +116,67 @@ fn main() {
     println!("cargo:rerun-if-changed=stockfish/src/evaluate.h"); // version NNUE
     println!("cargo:rerun-if-env-changed=ANDROID_NDK_ROOT");
     println!("cargo:rerun-if-env-changed=STOCKFISH_JOBS");
+}
+
+// ── Shuffle ──────────────────────────────────────────────────────────────────
+
+/// Compile Shuffle (shuffle/, crate Rust autonome) pour la cible courante avec
+/// un `cargo build` imbriqué, puis copie le binaire dans OUT_DIR/shuffle.
+/// Sur Android, il est aussi copié dans …/release/shuffle-android pour
+/// build-android.sh (qui l'injecte dans l'APK sous le nom libshuffle.so).
+fn build_shuffle(manifest: &PathBuf, out_dir: &PathBuf, target: &str) {
+    let shuffle_dir = manifest.join("shuffle");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=shuffle/src");
+    println!("cargo:rerun-if-changed=shuffle/Cargo.toml");
+    // Directives Stockfish émises ici aussi : la partie Stockfish peut
+    // court-circuiter avant d'émettre les siennes.
+    println!("cargo:rerun-if-changed=stockfish/src/evaluate.h");
+    println!("cargo:rerun-if-env-changed=ANDROID_NDK_ROOT");
+    println!("cargo:rerun-if-env-changed=STOCKFISH_JOBS");
+
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let target_dir = out_dir.join("shuffle-target");
+    let mut cmd = Command::new(cargo);
+    cmd.current_dir(manifest) // pour que .cargo/config.toml (linkers NDK) s'applique
+        .args(["build", "--release", "--quiet", "--target", target])
+        .arg("--manifest-path").arg(shuffle_dir.join("Cargo.toml"))
+        .arg("--target-dir").arg(&target_dir);
+    // Ne pas transmettre au cargo imbriqué les flags propres au crate parent.
+    for var in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_TARGET_DIR",
+                "CARGO_MAKEFLAGS", "CARGO_BUILD_TARGET", "RUSTC_WORKSPACE_WRAPPER"] {
+        cmd.env_remove(var);
+    }
+    // Android : cargo-apk impose un linker `clang` générique (avec ses propres
+    // RUSTFLAGS, retirés ci-dessus). On fixe le clang du NDK suffixé par l'API.
+    if target.contains("android") {
+        let host = env::var("HOST").unwrap();
+        let clang_prefix = target.replace("armv7-", "armv7a-");
+        let linker = format!("{}/{}29-clang", ndk_bin_dir(&host), clang_prefix);
+        let var = format!("CARGO_TARGET_{}_LINKER", target.to_uppercase().replace('-', "_"));
+        cmd.env(var, linker);
+    }
+    let status = cmd.status()
+        .unwrap_or_else(|e| panic!("Impossible de lancer cargo pour Shuffle : {e}"));
+    if !status.success() {
+        panic!("La compilation de Shuffle a échoué (cible : {target}).");
+    }
+
+    let exe = if target.contains("windows") { "shuffle.exe" } else { "shuffle" };
+    let built = target_dir.join(target).join("release").join(exe);
+    let dst = out_dir.join("shuffle");
+    std::fs::copy(&built, &dst)
+        .unwrap_or_else(|e| panic!("Copie de Shuffle {} échouée : {e}", built.display()));
+
+    if target.contains("android") {
+        let release_dir = out_dir
+            .ancestors()
+            .find(|p| p.file_name().map_or(false, |n| n == "release"))
+            .map(|p| p.to_owned())
+            .unwrap_or_else(|| out_dir.clone());
+        std::fs::copy(&dst, release_dir.join("shuffle-android"))
+            .unwrap_or_else(|e| panic!("Impossible de copier shuffle-android : {e}"));
+    }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

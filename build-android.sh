@@ -32,7 +32,6 @@ export ANDROID_HOME ANDROID_NDK_ROOT ANDROID_NDK_HOME="$ANDROID_NDK_ROOT"
 
 APK_DIR="target/${PROFILE}/apk"
 APK="$APK_DIR/rustychess.apk"
-SF_FIXED="target/aarch64-linux-android/${PROFILE}/stockfish-android"
 
 echo "╔══════════════════════════════════════════════════════╗"
 echo "║  RustyChess — Build Android APK ($PROFILE)           ║"
@@ -57,47 +56,43 @@ if [ ! -f "$APK" ]; then
     exit 1
 fi
 
-# ── 2. Injection de libstockfish.so ───────────────────────────────────────────
+# ── 2. Injection des moteurs (libstockfish.so, libshuffle.so) ─────────────────
+# Android n'autorise l'exécution que depuis le répertoire des libs natives :
+# chaque moteur UCI y est donc packagé sous la forme lib<nom>.so.
 
 echo ""
-echo "▶ Injection de libstockfish.so dans l'APK…"
+echo "▶ Injection des moteurs dans l'APK…"
 
-if [ ! -f "$SF_FIXED" ]; then
-    echo "✗ Stockfish Android introuvable : $SF_FIXED" >&2
-    exit 1
-fi
+ENGINES_DIR="target/aarch64-linux-android/${PROFILE}"
+for eng in stockfish shuffle; do
+    if [ ! -f "$ENGINES_DIR/$eng-android" ]; then
+        echo "✗ Moteur Android introuvable : $ENGINES_DIR/$eng-android" >&2
+        exit 1
+    fi
+done
 
-python3 - <<PYEOF
-import zipfile, shutil, os, sys
+python3 - "$APK" "$ENGINES_DIR" <<'PYEOF'
+import io, os, sys, zipfile
 
-sf  = "$SF_FIXED"
-apk = "$APK"
-tmp = apk + ".tmp"
+apk, engines_dir = sys.argv[1], sys.argv[2]
+libs = {f"lib/arm64-v8a/lib{e}.so": os.path.join(engines_dir, f"{e}-android")
+        for e in ("stockfish", "shuffle")}
 
-shutil.copy(apk, tmp)
-with zipfile.ZipFile(tmp, 'a', compression=zipfile.ZIP_STORED) as z:
-    # Ne pas dupliquer si déjà présent (rebuild sans recompilation Stockfish)
-    if "lib/arm64-v8a/libstockfish.so" not in z.namelist():
-        z.write(sf, "lib/arm64-v8a/libstockfish.so")
-        print("  libstockfish.so ajouté (" + str(os.path.getsize(sf) // 1024) + " Ko)")
-    else:
-        print("  libstockfish.so déjà présent, remplacement…")
-        # Recréer l'APK sans l'ancienne entrée puis rajouter la nouvelle
-        import io
-        buf = io.BytesIO()
-        with zipfile.ZipFile(apk, 'r') as src, zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as dst:
-            for item in src.infolist():
-                if item.filename != "lib/arm64-v8a/libstockfish.so":
-                    dst.writestr(item, src.read(item.filename))
-            with open(sf, 'rb') as f:
-                info = zipfile.ZipInfo("lib/arm64-v8a/libstockfish.so")
-                info.compress_type = zipfile.ZIP_STORED
-                dst.writestr(info, f.read())
-        with open(tmp, 'wb') as f:
-            f.write(buf.getvalue())
-        print("  libstockfish.so remplacé (" + str(os.path.getsize(sf) // 1024) + " Ko)")
+# Recrée l'APK sans les anciennes entrées des moteurs, puis les ajoute (non compressées).
+buf = io.BytesIO()
+with zipfile.ZipFile(apk, "r") as src, zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+    for item in src.infolist():
+        if item.filename not in libs:
+            dst.writestr(item, src.read(item.filename))
+    for name, path in libs.items():
+        info = zipfile.ZipInfo(name)
+        info.compress_type = zipfile.ZIP_STORED
+        with open(path, "rb") as f:
+            dst.writestr(info, f.read())
+        print(f"  {os.path.basename(name)} ajouté ({os.path.getsize(path) // 1024} Ko)")
 
-os.replace(tmp, apk)
+with open(apk, "wb") as f:
+    f.write(buf.getvalue())
 PYEOF
 
 # ── 3. Alignement (zipalign) ──────────────────────────────────────────────────

@@ -119,6 +119,9 @@ pub enum EngineSource {
     None,
     #[default]
     Local,
+    /// Shuffle (moteur de Hydra64) : joue presque au hasard. Adversaire uniquement,
+    /// jamais proposé pour l'analyse.
+    Shuffle,
     Network(NetworkModule),
 }
 
@@ -127,8 +130,44 @@ impl EngineSource {
         match self {
             EngineSource::None       => "Aucun (analyse libre)".to_string(),
             EngineSource::Local      => "Stockfish (local)".to_string(),
+            EngineSource::Shuffle    => "Shuffle".to_string(),
             EngineSource::Network(m) => format!("{} ({})", m.name, m.addr()),
         }
+    }
+}
+
+// ── Style de Shuffle ──────────────────────────────────────────────────────────
+
+/// Option UCI `Style` de Shuffle.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum ShuffleStyle {
+    /// Au hasard, mais attiré par les captures, les échecs, la promotion et le mat en un.
+    #[default]
+    Silly,
+    /// Tous les coups légaux avec la même probabilité.
+    Random,
+}
+
+impl ShuffleStyle {
+    pub const ALL: [ShuffleStyle; 2] = [ShuffleStyle::Silly, ShuffleStyle::Random];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShuffleStyle::Silly  => "Farfelu",
+            ShuffleStyle::Random => "Aléatoire",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            ShuffleStyle::Silly  => "Au hasard, mais attiré par les captures, les échecs et le mat en un.",
+            ShuffleStyle::Random => "Tous les coups légaux ont la même chance.",
+        }
+    }
+
+    pub fn uci_options(self) -> Vec<String> {
+        let v = match self { ShuffleStyle::Silly => "Silly", ShuffleStyle::Random => "Random" };
+        vec![format!("setoption name Style value {v}")]
     }
 }
 
@@ -148,6 +187,47 @@ impl AnalysisSource {
             AnalysisSource::None         => "Désactivé",
             AnalysisSource::Local        => "Stockfish (local)",
             AnalysisSource::Network(m)   => &m.name,
+        }
+    }
+}
+
+// ── Camp analysé ──────────────────────────────────────────────────────────────
+
+/// Camp(s) pour lequel le moteur d'analyse calcule : il n'analyse que les
+/// positions où c'est au camp sélectionné de jouer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub enum AnalysisSide {
+    White,
+    Black,
+    #[default]
+    Both,
+}
+
+impl AnalysisSide {
+    pub const ALL: [AnalysisSide; 3] = [AnalysisSide::White, AnalysisSide::Black, AnalysisSide::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AnalysisSide::White => "Blancs",
+            AnalysisSide::Black => "Noirs",
+            AnalysisSide::Both  => "Les deux",
+        }
+    }
+
+    /// Camp suivant (pour le bouton cyclique de la barre d'analyse).
+    pub fn next(self) -> Self {
+        match self {
+            AnalysisSide::White => AnalysisSide::Black,
+            AnalysisSide::Black => AnalysisSide::Both,
+            AnalysisSide::Both  => AnalysisSide::White,
+        }
+    }
+
+    pub fn includes(self, color: shakmaty::Color) -> bool {
+        match self {
+            AnalysisSide::White => color == shakmaty::Color::White,
+            AnalysisSide::Black => color == shakmaty::Color::Black,
+            AnalysisSide::Both  => true,
         }
     }
 }
@@ -180,6 +260,10 @@ pub struct Config {
     /// Paramètres d'analyse mémorisés par nom de module (strength, threads).
     #[serde(default)]
     pub analysis_module_params:  HashMap<String, (StrengthLevel, u8)>,
+    #[serde(default)]
+    pub analysis_side:           AnalysisSide,
+    #[serde(default)]
+    pub shuffle_style:           ShuffleStyle,
     #[serde(default = "default_piece_set")]
     pub piece_set:               String,
 }

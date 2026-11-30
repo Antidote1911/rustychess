@@ -5,8 +5,8 @@ use egui::{Color32, Context, RichText};
 use shakmaty::{Chess, Color, Move, Position, Role, Square};
 
 use crate::board::{uci_to_squares, BoardWidget};
-use crate::engine::{AnalysisEngine, AnalysisInfo, Engine};
-use crate::network::{local_uci_options, AnalysisSource, Config, EngineSource, NetworkModule, ProbeState, StrengthLevel};
+use crate::engine::{AnalysisEngine, AnalysisInfo, BundledEngine, Engine};
+use crate::network::{local_uci_options, AnalysisSide, AnalysisSource, Config, EngineSource, NetworkModule, ProbeState, ShuffleStyle, StrengthLevel};
 use crate::pieces::{load_all_piece_sets, PieceSet};
 
 // ── Statut de connectivité d'un module réseau ─────────────────────────────────
@@ -84,6 +84,10 @@ pub struct RustyChessApp {
     analysis_net_open:       bool,
     // Paramètres d'analyse mémorisés par module (name → (strength, threads))
     analysis_module_params:  HashMap<String, (StrengthLevel, u8)>,
+    // Camp(s) analysé(s) : Blancs, Noirs ou les deux
+    analysis_side:           AnalysisSide,
+    // Style de Shuffle (adversaire)
+    shuffle_style:           ShuffleStyle,
 
     // Historique des positions pour la navigation ←/→
     history:       Vec<(Chess, Option<(Square, Square)>)>,
@@ -138,6 +142,8 @@ impl RustyChessApp {
             analysis_local_open:     false,
             analysis_net_open:       false,
             analysis_module_params:  config.analysis_module_params,
+            analysis_side:           config.analysis_side,
+            shuffle_style:           config.shuffle_style,
             history:       vec![(Chess::default(), None)],
             history_index: 0,
 
@@ -166,11 +172,7 @@ impl RustyChessApp {
             return;
         }
 
-        let ok = match &self.engine_source.clone() {
-            EngineSource::None        => unreachable!(),
-            EngineSource::Local       => self.engine.start_local(&local_uci_options(self.local_strength)),
-            EngineSource::Network(m)  => self.engine.start_network(m),
-        };
+        let ok = self.start_game_engine();
 
         if ok {
             if self.player_color == Color::White {
@@ -187,6 +189,19 @@ impl RustyChessApp {
                 .engine
                 .error()
                 .unwrap_or_else(|| "Erreur au démarrage du moteur.".to_string());
+        }
+    }
+
+    /// Démarre le moteur adversaire selon `engine_source`.
+    fn start_game_engine(&mut self) -> bool {
+        match self.engine_source.clone() {
+            EngineSource::None       => false,
+            EngineSource::Local      => self.engine.start_local(&local_uci_options(self.local_strength)),
+            EngineSource::Shuffle    => self.engine.start_bundled(
+                BundledEngine::Shuffle,
+                &self.shuffle_style.uci_options(),
+            ),
+            EngineSource::Network(m) => self.engine.start_network(&m),
         }
     }
 
@@ -212,11 +227,7 @@ impl RustyChessApp {
             return;
         }
 
-        let ok = match &self.engine_source.clone() {
-            EngineSource::None        => unreachable!(),
-            EngineSource::Local       => self.engine.start_local(&local_uci_options(self.local_strength)),
-            EngineSource::Network(m)  => self.engine.start_network(m),
-        };
+        let ok = self.start_game_engine();
 
         if ok {
             if self.position.turn() == self.player_color {
@@ -524,23 +535,26 @@ impl RustyChessApp {
         } else {
             if self.start_analysis_engine() {
                 self.analysis_active = true;
-                let free = self.engine_source == EngineSource::None;
-                if free || self.position.turn() == self.player_color {
-                    let fen = position_to_fen(&self.position);
-                    self.analysis_engine.analyze(&fen);
-                }
+                self.refresh_analysis();
             }
         }
     }
 
+    /// Change le camp analysé, relance/arrête l'analyse en conséquence et sauvegarde.
+    fn set_analysis_side(&mut self, side: AnalysisSide) {
+        if self.analysis_side == side { return; }
+        self.analysis_side = side;
+        self.refresh_analysis();
+        self.save_config();
+    }
+
     /// À appeler après chaque changement de position.
-    /// En mode libre : analyse les deux camps. Sinon : uniquement le tour du joueur.
+    /// N'analyse que si c'est au(x) camp(s) sélectionné(s) de jouer.
     fn refresh_analysis(&mut self) {
         if !self.analysis_active || !self.analysis_engine.is_running() {
             return;
         }
-        let free = self.engine_source == EngineSource::None;
-        if free || self.position.turn() == self.player_color {
+        if self.analysis_side.includes(self.position.turn()) {
             let fen = position_to_fen(&self.position);
             self.analysis_engine.analyze(&fen);
         } else {
@@ -597,6 +611,8 @@ impl RustyChessApp {
             local_strength:          self.local_strength,
             analysis_local_strength: self.analysis_local_strength,
             analysis_module_params:  self.analysis_module_params.clone(),
+            analysis_side:           self.analysis_side,
+            shuffle_style:           self.shuffle_style,
             piece_set:               self.piece_sets.get(self.piece_set_idx)
                                          .map(|s| s.name.clone())
                                          .unwrap_or_default(),
@@ -1140,6 +1156,47 @@ impl RustyChessApp {
                 }
             });
 
+        // Shuffle (Hydra64) — adversaire qui joue presque au hasard
+        let is_shuffle = self.engine_source == EngineSource::Shuffle;
+        egui::Frame::none()
+            .fill(if is_shuffle { Color32::from_gray(30) } else { Color32::TRANSPARENT })
+            .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+            .rounding(4.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("●").color(Color32::from_rgb(60, 200, 80)).size(10.0))
+                        .on_hover_text("Toujours disponible");
+                    if ui.radio(is_shuffle, "Shuffle (coups presque au hasard)").clicked() {
+                        self.engine_source = EngineSource::Shuffle;
+                        config_changed     = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(
+                        RichText::new("Moteur de Hydra64, pour débuter ou se détendre. Pas d'analyse.")
+                            .color(Color32::GRAY)
+                            .size(11.0),
+                    );
+                });
+                if is_shuffle {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.label("Style :");
+                        for style in ShuffleStyle::ALL {
+                            let selected = self.shuffle_style == style;
+                            if ui.selectable_label(selected, style.label())
+                                .on_hover_text(style.description())
+                                .clicked() && !selected
+                            {
+                                self.shuffle_style = style;
+                                self.save_config();
+                            }
+                        }
+                    });
+                }
+            });
+
         // Modules réseau — radio + statut + ⚙ + ✕ intégrés
         let mut to_remove:       Option<usize> = None;
         let mut toggle_settings: Option<usize> = None;
@@ -1356,6 +1413,16 @@ impl RustyChessApp {
         );
         ui.add_space(6.0);
 
+        ui.horizontal(|ui| {
+            ui.label("Camp analysé :");
+            for side in AnalysisSide::ALL {
+                if ui.radio(self.analysis_side == side, side.label()).clicked() {
+                    self.set_analysis_side(side);
+                }
+            }
+        });
+        ui.add_space(6.0);
+
         let mut analysis_changed = false;
 
         // Option : aucun moteur d'analyse
@@ -1551,8 +1618,7 @@ impl RustyChessApp {
                 if !self.start_analysis_engine() {
                     self.analysis_active = false;
                 } else {
-                    let fen = position_to_fen(&self.position);
-                    self.analysis_engine.analyze(&fen);
+                    self.refresh_analysis();
                 }
             }
             self.save_config();
@@ -1717,9 +1783,34 @@ impl eframe::App for RustyChessApp {
                             self.toggle_analysis();
                         }
 
+                        // Sélecteur de camp analysé (clic = camp suivant)
+                        if has_analysis {
+                            if ui.add(
+                                    egui::Button::new(
+                                        RichText::new(self.analysis_side.label()).size(12.0),
+                                    )
+                                    .min_size(egui::Vec2::new(0.0, 28.0)),
+                                )
+                                .on_hover_text("Camp analysé : Blancs → Noirs → Les deux")
+                                .clicked()
+                            {
+                                self.set_analysis_side(self.analysis_side.next());
+                            }
+                        }
+
                         // Résultat d'analyse (uniquement si active)
                         if self.analysis_active {
-                            if let Some(ref info) = self.analysis_info {
+                            if !self.analysis_side.includes(self.position.turn()) {
+                                ui.separator();
+                                ui.label(
+                                    RichText::new(format!(
+                                        "En attente ({} seulement)",
+                                        self.analysis_side.label()
+                                    ))
+                                    .color(Color32::GRAY)
+                                    .size(12.0),
+                                );
+                            } else if let Some(ref info) = self.analysis_info {
                                 let eval_txt = eval_text(info, self.position.turn());
                                 let pv_short = pv_preview(&info.pv, 8);
                                 ui.separator();

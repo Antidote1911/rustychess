@@ -4,6 +4,10 @@
 #[cfg(not(target_os = "android"))]
 static STOCKFISH_BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stockfish"));
 
+// Shuffle (moteur de Hydra64) : même mécanisme que Stockfish (libshuffle.so sur Android).
+#[cfg(not(target_os = "android"))]
+static SHUFFLE_BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shuffle"));
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -52,13 +56,50 @@ fn stockfish_dir() -> PathBuf {
     }
 }
 
+/// Moteurs embarqués dans l'application.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BundledEngine {
+    Stockfish,
+    Shuffle,
+}
+
+impl BundledEngine {
+    /// Nom du fichier : binaire extrait (desktop) et libNOM.so (Android).
+    fn file_name(self) -> &'static str {
+        match self {
+            BundledEngine::Stockfish => "stockfish",
+            BundledEngine::Shuffle   => "shuffle",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BundledEngine::Stockfish => "Stockfish (local)",
+            BundledEngine::Shuffle   => "Shuffle",
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            BundledEngine::Stockfish => STOCKFISH_BIN,
+            BundledEngine::Shuffle   => SHUFFLE_BIN,
+        }
+    }
+}
+
 fn extract_stockfish() -> Result<PathBuf, String> {
+    extract_engine(BundledEngine::Stockfish)
+}
+
+fn extract_engine(which: BundledEngine) -> Result<PathBuf, String> {
     #[cfg(target_os = "android")]
     {
-        // Sur Android, Stockfish est packagé comme libstockfish.so dans les libs
+        // Sur Android, les moteurs sont packagés comme libNOM.so dans les libs
         // natives de l'APK. On retrouve le répertoire via /proc/self/maps.
-        return stockfish_native_lib_path()
-            .ok_or_else(|| "libstockfish.so introuvable dans les libs natives de l'APK".to_string());
+        let lib = format!("lib{}.so", which.file_name());
+        return native_lib_path(&lib)
+            .ok_or_else(|| format!("{lib} introuvable dans les libs natives de l'APK"));
     }
 
     #[cfg(not(target_os = "android"))]
@@ -67,15 +108,16 @@ fn extract_stockfish() -> Result<PathBuf, String> {
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Impossible de créer {}: {}", dir.display(), e))?;
 
-        let path = dir.join("stockfish");
+        let path = dir.join(which.file_name());
+        let bin  = which.bytes();
 
         let needs_write = std::fs::read(&path)
-            .map(|existing| existing != STOCKFISH_BIN)
+            .map(|existing| existing != bin)
             .unwrap_or(true);
 
         if needs_write {
-            std::fs::write(&path, STOCKFISH_BIN)
-                .map_err(|e| format!("Écriture Stockfish échouée : {}", e))?;
+            std::fs::write(&path, bin)
+                .map_err(|e| format!("Écriture {} échouée : {}", which.file_name(), e))?;
 
             use std::os::unix::fs::PermissionsExt;
             let mut perms = std::fs::metadata(&path)
@@ -83,17 +125,17 @@ fn extract_stockfish() -> Result<PathBuf, String> {
                 .permissions();
             perms.set_mode(0o755);
             std::fs::set_permissions(&path, perms)
-                .map_err(|e| format!("chmod Stockfish échoué : {}", e))?;
+                .map_err(|e| format!("chmod {} échoué : {}", which.file_name(), e))?;
         }
 
         Ok(path)
     }
 }
 
-/// Trouve libstockfish.so dans le répertoire des libs natives de l'APK
-/// en lisant les mappings mémoire du processus courant.
+/// Trouve `lib` (ex. libstockfish.so) dans le répertoire des libs natives de
+/// l'APK en lisant les mappings mémoire du processus courant.
 #[cfg(target_os = "android")]
-fn stockfish_native_lib_path() -> Option<PathBuf> {
+fn native_lib_path(lib: &str) -> Option<PathBuf> {
     let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
     for line in maps.lines() {
         // Chercher une lib connue pour déduire le répertoire
@@ -101,7 +143,7 @@ fn stockfish_native_lib_path() -> Option<PathBuf> {
             if let Some(path) = line.split_whitespace().last() {
                 if path.starts_with('/') {
                     if let Some(dir) = PathBuf::from(path).parent() {
-                        let sf = dir.join("libstockfish.so");
+                        let sf = dir.join(lib);
                         if sf.exists() {
                             return Some(sf);
                         }
@@ -149,7 +191,12 @@ impl Engine {
     // ── Démarrage Stockfish local ─────────────────────────────────────────────
 
     pub fn start_local(&self, options: &[String]) -> bool {
-        let sf_path = match extract_stockfish() {
+        self.start_bundled(BundledEngine::Stockfish, options)
+    }
+
+    /// Lance un moteur embarqué (Stockfish ou Shuffle) en sous-processus UCI.
+    pub fn start_bundled(&self, which: BundledEngine, options: &[String]) -> bool {
+        let sf_path = match extract_engine(which) {
             Ok(p) => p,
             Err(e) => {
                 self.inner.lock().unwrap().error = Some(e);
@@ -165,7 +212,7 @@ impl Engine {
         {
             Err(e) => {
                 self.inner.lock().unwrap().error = Some(format!(
-                    "Lancement Stockfish échoué : {}", e
+                    "Lancement {} échoué : {}", which.label(), e
                 ));
                 false
             }
@@ -179,7 +226,7 @@ impl Engine {
                     g.child        = Some(child);
                     g.running      = true;
                     g.error        = None;
-                    g.source       = "Stockfish (local)".to_string();
+                    g.source       = which.label().to_string();
                 }
                 self.init_uci(options);
                 true
@@ -306,7 +353,8 @@ impl Engine {
                 if line.starts_with("bestmove") {
                     let parts: Vec<&str> = line.split_whitespace().collect();
                     if let Some(&mv) = parts.get(1) {
-                        if mv != "(none)" {
+                        // "(none)" (Stockfish) / "0000" (Shuffle) : aucun coup légal
+                        if mv != "(none)" && mv != "0000" {
                             inner_arc.lock().unwrap().best_move = Some(mv.to_string());
                         }
                     }
